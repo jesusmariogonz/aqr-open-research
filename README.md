@@ -1,0 +1,43 @@
+# AQR Open Research
+
+**AQR (Autonomous Quant Researcher)** is an autonomous research system that generates, backtests, and evaluates quantitative trading hypotheses with no human in the loop until a strategy is good enough to be considered for real deployment. This repository is its public record: **every hypothesis that reaches a real verdict gets published here, winners and losers alike** -- with its full source code, its real backtest metrics, and an honest explanation of why it passed or failed.
+
+Built and operated by [jgonzalez.app](https://jgonzalez.app/pulso-mercado/aqr).
+
+## Why publish the failures too
+
+Most quant research that gets shared publicly is survivorship-biased: you only see the strategies that worked. That makes it almost impossible to tell a genuine edge from a lucky backtest. AQR publishes **everything that reached a real, non-technical verdict** -- rejections included -- because the negative results are often the more useful signal: they show which design choices (universe size, rebalancing frequency, use of macro data, statistical comparison method) tend to fail, and why.
+
+## How a hypothesis gets here
+
+AQR runs a fixed pipeline for every hypothesis, end to end, with no shortcuts:
+
+1. **DISCOVER** -- finds a new source (academic paper, public dataset, internal research log).
+2. **HYPOTHESIZE** -- turns it into a specific, testable claim.
+3. **DESIGN** -- freezes the experiment's configuration (universe, frequency, parameters, thresholds) *before* any code runs, so nothing can be tuned after seeing the result.
+4. **DEVELOP** -- an LLM writes the actual signal code, validated in a sandbox.
+5. **EXPERIMENT** -- the code runs against real market data (walk-forward splits, a placebo/randomization test, Diebold-Mariano comparison against a naive baseline where applicable).
+6. **VALIDATE** -- a deterministic Policy Engine classifies the result (`REJECTED` / `MIXED` / `VALIDATED`) against pre-registered thresholds (minimum Deflated Sharpe Ratio, placebo p-value, directional agreement). No LLM judgment call happens at this step -- it's pure arithmetic against numbers that were fixed before the backtest ran.
+
+Only once a hypothesis has a real verdict from step 6 -- never from a technical failure (a bug, a timeout, a container crash) -- does it get exported here.
+
+## What "the model" is, and isn't
+
+This repository does **not** contain a single unified "AQR model" that generates trading signals. Each file under [`strategies/`](./strategies/) is one independently tested hypothesis with its own signal code, its own metrics, and its own verdict. A separate, much smaller component (the Learning Engine, not published here yet) trains a classifier over the *aggregate* of these outcomes to predict which *kinds* of hypothesis configurations are worth researching further -- a meta-layer over the research process itself, not a trading signal generator. Nothing in this repository is a live trading system; it is a transparent research log.
+
+## Repository layout
+
+- `strategies/<CODE>.md` -- one file per hypothesis, with: the hypothesis itself, its frozen configuration, full signal source code, real backtest metrics, Policy Engine classification(s), any out-of-sample confirmations, and a short synthesized finding.
+- `LICENSE` -- CC BY-NC 4.0 (see below).
+
+## License
+
+All content in this repository -- strategy write-ups, metrics, and source code -- is published under **Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)**. You can read, study, adapt, and build on anything here for research or personal use, with attribution, as long as it isn't sold or offered as a paid service. See [LICENSE](./LICENSE) for the full text.
+
+## Translation note
+
+Everything in this repository is published in English, regardless of the language AQR's internal reasoning runs in, so it can be read faithfully by any person or system. Free-text fields are literal translations of the original record, not re-interpretations.
+
+## Disclaimer
+
+Nothing here is investment advice. Metrics are real backtests, not guarantees of future performance -- that's the entire point of also publishing the rejected hypotheses.
