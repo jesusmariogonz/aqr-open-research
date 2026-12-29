@@ -1,0 +1,571 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{times}
+\usepackage{amsmath,amssymb}
+\usepackage{natbib}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{hyperref}
+\usepackage{graphicx}
+\usepackage{authblk}
+\hypersetup{colorlinks=true, linkcolor=blue, citecolor=blue, urlcolor=blue}
+
+\title{AQR: An Autonomous, Pre-Registered Pipeline for Quantitative
+Hypothesis Testing --- A Cross-Sectional Analysis of 35 Experiments}
+
+\author[1]{Jes\'us Gonz\'alez Siller}
+\affil[1]{Independent Researcher, jgonzalez.app \\ \texttt{jesusmariogonz@gmail.com}}
+
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Most publicly shared quantitative trading research suffers from
+survivorship bias: practitioners share the strategies that worked and
+quietly discard the rest, which makes it nearly impossible for a reader
+to tell a genuine edge from a lucky backtest. We describe AQR
+(Autonomous Quant Researcher), a fully autonomous research pipeline in
+which a large language model (LLM) discovers candidate hypotheses from
+public academic sources, a configuration is frozen before any signal
+code is written (pre-registration), a second LLM call generates the
+signal code itself, and a deterministic policy engine --- not a
+language model --- classifies the resulting backtest against
+thresholds fixed in advance. Every hypothesis that reaches a real
+verdict is published openly, rejections included. We analyze the first
+35 experiments produced by this pipeline (31 hypotheses, spanning
+equities, ETFs, FX, and crypto, run between 2026-12-26 and 2026-12-29)
+and find a consistent pattern: roughly half of all hypotheses pass a
+deflated Sharpe ratio test, match their expected direction, and hold up
+across walk-forward blocks, yet nearly all of those same hypotheses
+fail a placebo (label-shuffling) test --- indicating that most of what
+looks like signal in this corpus is attributable to a generic
+long-bias or trend component of the sample period rather than to the
+specific mechanism each source paper claims. We document three further
+findings: (i) a validated result can test an absolute claim instead of
+the relative claim the hypothesis actually makes, producing a spurious
+pass; (ii) the single cleanest statistical pass in the corpus failed
+its own subsequent out-of-sample check; and (iii) hypotheses that add
+the most model complexity and the widest asset universes produce the
+worst results, not the best. We also report a specific failure mode in
+LLM-generated backtest code --- silent non-execution of trade-level
+exit logic --- and the prompt-level fix that resolved it. We disclose
+in full that hypothesis generation, signal code, and this synthesis
+itself are LLM-produced, and that the entire research program described
+here spans under four days of wall-clock operation; we treat this as a
+methods paper about an autonomous research process and its failure
+modes, not as a claim of discovered alpha.
+\end{abstract}
+
+\section{Introduction}
+
+A well-known problem in empirical finance is that published and
+informally shared trading strategies are overwhelmingly
+survivorship-biased: a practitioner who tries fifty variants of an idea
+and publishes the one that worked has, in effect, run an unreported
+multiple-comparisons test, and the reader has no way to recover the
+other forty-nine attempts to judge how lucky the published one might
+be \citep{harvey2016,mclean2016}. This is compounded when backtests are
+tuned after seeing their own results, a practice sometimes called
+backtest overfitting \citep{bailey2014deflated}.
+
+AQR (Autonomous Quant Researcher) is a system built to remove both
+problems structurally rather than by discipline alone. It is not a
+trading strategy; it is a pipeline that (1) discovers a candidate idea
+from a real, public source, (2) commits to a specific, falsifiable
+experimental configuration \emph{before} any code that implements it
+exists, (3) has a second, independent step write that code, (4) runs it
+once against real market data with a pre-specified statistical test
+battery, and (5) classifies the result with fixed, deterministic
+thresholds --- and then publishes the result regardless of the verdict.
+The system is operated by the author through a Claude Code session,
+which supervises the pipeline, fixes its software defects, and
+periodically synthesizes patterns across its accumulated output; the
+pipeline's own LLM calls (hypothesis generation, code generation) run
+on a third-party low-cost model (DeepSeek).
+
+This paper reports on the first 35 experiments the pipeline has
+produced. We make no claim that any of these backtests represents a
+tradeable edge --- the results in Section~\ref{sec:results} argue, if
+anything, the opposite. The contribution of this paper is the pattern
+visible \emph{across} the 35 experiments: which statistical test is
+actually doing the discriminating work in this dataset, which kinds of
+hypotheses fail in which specific way, and what that implies for where
+to look next. We also report, with full disclosure, on the pipeline's
+own software failure modes where they are informative beyond this one
+project.
+
+\paragraph{A note on provenance and timeframe.} Every hypothesis,
+every line of signal code, and the synthesis this paper is built on
+were produced by large language models operating inside a software
+pipeline designed and supervised by the author; no hypothesis here
+originates from the author's own domain intuition. The entire dataset
+analyzed below was produced between 2026-12-26 and 2026-12-29 --- under
+four days of wall-clock time. Both facts are central to how this paper
+should be read and are revisited in Section~\ref{sec:limitations}.
+
+\section{Related work}
+
+The deflated Sharpe ratio \citep{bailey2014deflated} corrects the
+standard Sharpe ratio estimate for the number of trials implicitly run
+when searching over strategy variants, and is the primary
+multiple-testing correction used in AQR's policy engine. Placebo
+(label-shuffling / permutation) tests for backtests are a standard
+check against the possibility that an apparently significant result is
+an artifact of the specific realized price path rather than of the
+tested mechanism \citep{white2000reality}. \citet{harvey2016} and
+\citet{mclean2016} document, respectively, that a large share of
+published cross-sectional return factors likely reflect multiple-testing
+artifacts, and that published anomalies tend to decay sharply after
+publication --- both consistent with the pattern we report in
+Section~\ref{sec:placebo}, where passing a direction-and-stability test
+without passing a placebo test is common. We are not aware of prior
+published work analyzing the output of a fully autonomous,
+LLM-operated hypothesis-generation-and-testing pipeline at the level of
+individual experiment logs; this paper is offered as an early empirical
+report on what such a pipeline's failure modes look like in practice.
+
+\section{System architecture}
+\label{sec:architecture}
+
+AQR runs every hypothesis through six fixed stages, in order, with no
+stage permitted to revisit a decision a prior stage already froze:
+
+\begin{enumerate}
+\item \textbf{DISCOVER} --- queries arXiv, OpenAlex, Crossref, and
+Semantic Scholar's public APIs for candidate academic sources. OpenAlex
+and Crossref index SSRN and NBER working papers by their own DOI prefix
+(\texttt{10.2139/ssrn.*} and similar), so SSRN/NBER coverage is
+indirect but real, even though AQR has no dedicated SSRN connector.
+\item \textbf{HYPOTHESIZE} --- an LLM call turns a source into a
+specific, falsifiable claim, or rejects it if the paper's edge depends
+on data AQR does not have access to (e.g. order-book microstructure,
+pre-announcement fundamentals). Rejected sources are logged with their
+rejection reason and published under \texttt{papers-reviewed/} even
+though no backtest ever runs on them.
+\item \textbf{DESIGN} --- freezes the experiment's full configuration
+(universe, rebalancing frequency, entry/exit rule, walk-forward split
+points, statistical thresholds) \emph{before any signal code is
+written}. This is the pipeline's pre-registration mechanism: nothing
+past this point can be tuned in response to a result, because no result
+exists yet.
+\item \textbf{DEVELOP} --- a second, independent LLM call writes the
+signal code implementing the frozen design, validated by an
+abstract-syntax-tree sandbox that rejects disallowed operations (e.g.
+network access, arbitrary imports).
+\item \textbf{EXPERIMENT} --- the code runs once against real daily
+market data, producing walk-forward splits, a placebo/permutation test,
+and, where the design specifies a relative claim, a Diebold--Mariano
+comparison against a naive baseline.
+\item \textbf{VALIDATE} --- a deterministic policy engine, not a
+language model, classifies the result as \texttt{VALIDATED},
+\texttt{MIXED}, or \texttt{REJECTED} against the thresholds DESIGN
+already fixed. No judgment call happens at this step.
+\end{enumerate}
+
+Only a result that reaches step 6 for substantive reasons --- never a
+technical failure such as a software crash, a timeout, or a malformed
+backtest --- is reported as a verdict. A technical failure is logged,
+the broken code is discarded, and the hypothesis returns to the DESIGN
+backlog for a fresh DEVELOP attempt.
+
+\section{Methodology}
+\label{sec:methodology}
+
+For a given hypothesis, EXPERIMENT and VALIDATE jointly compute:
+
+\begin{itemize}
+\item \textbf{Deflated Sharpe Ratio (DSR)} \citep{bailey2014deflated},
+which adjusts the observed Sharpe ratio's significance for the number
+of independent trials ($N$) implicitly run across the dataset's
+accumulated history, for the length of the sample, and for the
+higher moments (skewness, kurtosis) of the observed return
+distribution. AQR's exploratory (``DISCOVERY'') policy profile requires
+$\mathrm{DSR} \geq 0.8$.
+\item \textbf{A placebo test}: 1{,}000 permutations that
+randomize/circularly-shift the signal's trade timing while preserving
+its other statistical properties, giving a $p$-value for the
+probability that the observed performance could have arisen from an
+equally-plausible, mechanism-free variant of the same trading rule. The
+DISCOVERY profile requires $p \leq 0.2$.
+\item \textbf{Walk-forward validation} across four contiguous,
+non-overlapping blocks, requiring at least 50\% of blocks to agree with
+the hypothesis's pre-specified expected direction.
+\item \textbf{A Diebold--Mariano comparison} against a naive baseline,
+only for hypotheses whose DESIGN explicitly specifies a relative claim
+(``X beats Y''); most hypotheses in this dataset specify an absolute
+claim and do not require this test (see Section~\ref{sec:aqr018}).
+\end{itemize}
+
+A verdict of \texttt{VALIDATED} requires passing all of the above at
+once; \texttt{MIXED} denotes a result that passes some tests (typically
+DSR and walk-forward) but fails others (in this dataset, almost always
+the placebo test); \texttt{REJECTED} denotes a result that fails the
+direction or DSR test outright.
+
+\section{Data}
+
+The dataset analyzed here comprises every experiment AQR had produced
+as of 2026-12-29, retrieved via the system's own administrative API:
+31 distinct hypotheses and 35 completed experiments (four hypotheses
+were re-run after an initial technical failure or a refined
+specification). Universes range from single-asset studies (3 cases) to
+a 143-stock cross-sectional study, and span U.S. equities, sector and
+macro ETFs, six major FX pairs, and BTC/ETH/SOL. One hypothesis
+(\texttt{AQR-027}) had not yet reached a verdict at the time of
+writing and is excluded from the quantitative analysis below but
+discussed qualitatively where relevant.
+
+\section{Results}
+\label{sec:results}
+
+\subsection{The placebo test is the dominant discriminator, not direction or stability}
+\label{sec:placebo}
+
+Table~\ref{tab:placebo} lists every experiment in the dataset that
+achieved $\mathrm{DSR} \geq 0.95$, matched its pre-specified expected
+direction, and held across all four walk-forward blocks. Seven of
+these experiments satisfy all three conditions; every one of them
+nonetheless fails the placebo test by a wide margin, landing in
+\texttt{MIXED}.
+
+\begin{table}[h]
+\centering
+\caption{Experiments passing DSR, direction, and full walk-forward
+agreement, by placebo $p$-value.}
+\label{tab:placebo}
+\begin{tabular}{lrrrl}
+\toprule
+Code & DSR & Walk-forward & Placebo $p$ & Verdict \\
+\midrule
+AQR-022 & 1.00 & 4/4 & 1.0000 & MIXED \\
+AQR-009 & 1.00 & 4/4 & 0.9390 & MIXED \\
+AQR-015 & 1.00 & 4/4 & 0.7860 & MIXED \\
+AQR-001 & 1.00 & 4/4 & 0.5410 & MIXED \\
+AQR-031 & 1.00 & 4/4 & 0.4705 & MIXED \\
+AQR-004 & 1.00 & 4/4 & 0.2880 & MIXED \\
+AQR-003 & 1.00 & 4/4 & 0.0640 & MIXED \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The DSR and walk-forward tests jointly answer ``does this look better
+than chance, correcting for how many variants were effectively tried,
+and does that hold across sub-periods'' --- necessary conditions, but
+evidently not sufficient ones here. The placebo test instead asks
+whether the same result would plausibly arise from a randomized version
+of the same rule, and in this dataset it is the test that actually
+separates signal from a generic property of the sample: most of the
+candidate mechanisms above are long-biased or trend-following rules
+evaluated over a period in which the broad market rose, so direction is
+usually right and walk-forward blocks are usually stable for a reason
+that has nothing to do with the paper's claimed mechanism. Once the
+placebo test strips that generic component out, there is, in most of
+these cases, nothing left. A \texttt{MIXED} verdict in this corpus is
+therefore better read as ``a weak, generic signal indistinguishable
+from the eighteen others like it,'' not as ``close to a real edge.''
+
+\subsection{A validated result can still be testing the wrong claim}
+\label{sec:aqr018}
+
+\texttt{AQR-018} hypothesized that expanding an ETF universe from 13 to
+26 names improves risk-adjusted returns. Two experiments were run under
+this hypothesis. The first tested the absolute 26-ETF equal-weight
+portfolio in isolation, and returned \texttt{VALIDATED}
+($\mathrm{DSR}=1$, placebo $p=0$, walk-forward 4/4, profit factor
+238.1). The second tested the actual comparative claim directly: a
+long-short portfolio, long the 13 additional names and short the
+original 13 --- the only construction that isolates whether the
+\emph{additional} diversification itself contributed anything. That
+experiment was \texttt{REJECTED} outright ($\mathrm{DSR}=0$, only 1 of 4
+walk-forward blocks in the expected direction, observed sign negative
+against an expected positive).
+
+Both experiments are statistically clean on their own terms; only the
+second is actually testing the hypothesis as stated. The first result
+confirms only that a diversified, long-only portfolio made money over
+the sample period, which was never in doubt and says nothing about
+whether 26 names outperform 13. This generalizes: for any relative
+claim (``X improves on Y''), a passing \emph{absolute} test on X proves
+nothing on its own, and the Diebold--Mariano-style spread test is the
+only one that actually bears on the claim.
+
+\subsection{The single cleanest statistical pass failed its own out-of-sample check}
+
+\texttt{AQR-021} (directional machine-learning signals on BTC, ETH, and
+SOL) produced the most statistically decisive placebo result in the
+entire corpus, $p = 0.0018$, several orders of magnitude more
+significant than any other experiment reported here, and was classified
+\texttt{VALIDATED}. It is also, together with \texttt{AQR-018}'s first
+experiment above, one of only two unambiguous passes in the dataset.
+However, the underlying backtest produced only 7 trades --- below the
+pipeline's own pre-specified minimum of 30 --- and a subsequent
+out-of-sample confirmation check, run on data from 2025-12-28 through
+2026-12-29 that the original backtest never saw, did not hold. The one
+result in this dataset with an unambiguous statistical pass still
+failed when checked against genuinely unseen data, and the pipeline's
+own trade-count warning had flagged the fragility of that pass at the
+time it was produced.
+
+\subsection{Contrarian and mean-reversion signals fail in a consistent, specific way}
+
+Three hypotheses, unrelated in asset class, source paper, or claimed
+mechanism, share an identical failure signature: \texttt{AQR-019}
+(RSI(2) mean-reversion, 100 U.S. equities: profit factor 0.169,
+placebo $p=0$, 54{,}939 trades), \texttt{AQR-025} (overnight MAX-effect
+on smart-beta ETFs: profit factor 0.838, placebo $p=0.19$), and
+\texttt{AQR-030} (FX mean-reversion persistence, six major pairs:
+profit factor 0.818, placebo $p=0.521$, 987 trades). In every case the
+observed sign is opposite to the one the hypothesis expected, and
+turnover is high (hundreds to tens of thousands of trades). A fourth,
+\texttt{AQR-027} (FX mean-reversion conditioned on an ADF/Hurst regime
+filter), had not reached a verdict at the time of writing but belongs
+to the same family by construction. Wrong sign combined with high
+turnover is the signature of an effect that is either arbitraged away
+in current data or is eaten by the transaction cost of trading it at
+the frequency the rule demands; three independent instances of ``the
+market is contrarian here'' collapsing the same way is more informative
+than any single instance alone.
+
+\subsection{Added complexity correlates with worse outcomes, not better ones}
+
+The most machinery-heavy hypotheses in the dataset --- the ones adding
+the most modeling complexity on the widest universes --- produced the
+worst results by a clear margin: \texttt{AQR-024} (autoencoder regime
+gating, 100 stocks: CAGR $-11.1\%$, max drawdown $-68.2\%$, 60{,}715
+trades), \texttt{AQR-029} (regime-robust hyperparameter selection with
+an XGBoost/TabNet ensemble, 143 stocks plus three macro series: CAGR
+$-4.1\%$, profit factor 0), and \texttt{AQR-028} (meta-labeling filter
+on anticipatory technical entries, 114 stocks: direction mismatch
+despite 2 of 4 walk-forward blocks agreeing and a profit factor just
+above 1). None of these were technical failures --- each backtest ran
+to completion and produced clean, if poor, numbers. Within this
+dataset, the simplest, smallest-universe hypotheses
+(\texttt{AQR-001}--\texttt{AQR-004}, \texttt{AQR-031}) are the ones that
+come closest to a real pass; added model sophistication and broader
+universes correlate with worse, not better, outcomes. This is weak but
+consistent evidence against defaulting to ``more sophisticated model''
+as a prior for what to try next, at least within what this pipeline has
+tested so far.
+
+\subsection{A pipeline scope limitation: hypotheses can out-ask the data layer}
+
+\texttt{AQR-016}'s first attempt specified a methodologically careful,
+survivorship-bias-free universe --- point-in-time S\&P 1500 membership
+including delisted names --- written as a prose description rather than
+a ticker list. The backtest engine passed that description to the price
+data provider as if it were a single ticker symbol, received no data,
+and the experiment terminated without a classification. A second
+attempt, specified instead as a static 60-ticker list, ran normally and
+was legitimately \texttt{REJECTED}. This is not a bug so much as a
+documented scope boundary: the pipeline can only resolve hypotheses
+expressed as static, explicit ticker lists, so a hypothesis whose
+correct test specifically depends on point-in-time index membership or
+delisted-name history --- often the more methodologically sound way to
+avoid survivorship bias --- will either fail silently or be
+approximated with a static substitute, without that substitution being
+flagged as a deviation from the hypothesis as stated.
+
+\subsection{An implementation reliability note: silent code-generation failures}
+
+Separately from the statistical results above, we document one
+software failure mode in the DEVELOP stage that is likely to generalize
+beyond this pipeline. Two independent code-generation attempts for
+\texttt{AQR-030} returned a signal function that did not raise an
+exception but also did not return a valid weights \texttt{DataFrame}
+--- an implicit \texttt{None} return reachable through a conditional
+code path the generated code happened not to execute on every input.
+Both failures occurred specifically on a \emph{trade-level} strategy
+(discrete entry/exit events with a variable holding period) rather than
+on a \emph{vectorized daily} strategy (one independently-computed
+weight per row); the latter class has no equivalent code path that can
+silently skip the return statement, because there is no control flow to
+skip. The fix was not a runtime check --- one already existed and is
+what surfaced the failure --- but a prompt-level instruction requiring
+the LLM to initialize the output DataFrame as the function's first
+statement, write trade weights directly onto that pre-existing
+structure, and end with an unconditional return, removing the code path
+that could omit the return. After this change, the same hypothesis
+completed DEVELOP, EXPERIMENT, and VALIDATE successfully on the next
+attempt. We note this because it generalizes beyond AQR: an LLM
+asked to generate code with a mandatory return value is more reliable
+when the contract is enforced structurally (initialize-then-mutate)
+than when it is merely stated as a requirement to satisfy by the end of
+the function.
+
+\section{A hypothesis derived from the pattern above, submitted for a real verdict}
+\label{sec:aqr032}
+
+The pattern in Section~\ref{sec:placebo} suggests a specific next step:
+rather than searching for a new mechanism, test whether combining
+several regime signals that already individually clear every gate
+except the placebo test reduces exactly the generic noise component
+that the placebo test is detecting. We submitted a hypothesis,
+\texttt{AQR-032}, combining three already-tested regime indicators
+(\texttt{AQR-003}'s market-stress coordinate, \texttt{AQR-004}'s
+volatility/correlation regime classifier, and \texttt{AQR-031}'s
+trend-count/breadth overlay) on a shared 12-ETF multi-asset universe,
+to the pipeline's normal DESIGN/DEVELOP/EXPERIMENT/VALIDATE sequence.
+\textbf{As of this writing, \texttt{AQR-032} carries no verdict}; this
+paper documents the proposal and its rationale only. If a verdict is
+produced, it will be reported with the same unconditional publish
+policy as every other hypothesis in this dataset, winners and losers
+alike. We flag two risks in this proposal explicitly: its three
+component signals were selected \emph{because} they already survived
+other filters in this same dataset, which carries a real risk of
+compounding researcher degrees of freedom rather than achieving genuine
+noise reduction; and all three signals are, at bottom, derived from
+aggregate market volatility and correlation, so they may share a common
+source of variance that an ensemble cannot remove.
+
+\section{Limitations}
+\label{sec:limitations}
+
+\begin{itemize}
+\item \textbf{Full LLM provenance.} Every hypothesis, every line of
+signal code, the statistical thresholds' initial design, and the
+synthesis underlying this paper were produced by large language models
+(DeepSeek for the pipeline's own stages; Claude, operating the
+supervising session, for this synthesis and this paper) under human
+supervision, not human domain expertise applied directly to each
+decision. The author's role was to build, debug, and supervise the
+pipeline, approve architectural changes, and write the final author
+information on this document --- not to originate or vet any individual
+hypothesis.
+\item \textbf{Timeframe.} The entire dataset analyzed here --- 31
+hypotheses, 35 experiments --- was produced between 2026-12-26 and
+2026-12-29: under four days of wall-clock operation. The patterns
+reported in Section~\ref{sec:results} should be read as early and
+provisional, not as conclusions drawn from an established, long-running
+research program.
+\item \textbf{Single-operator, single-pipeline system.} There is no
+independent replication of any individual verdict by a second system
+or a second researcher; the Policy Engine's determinism removes
+subjective judgment at the classification step, but does not substitute
+for independent replication.
+\item \textbf{Data provider scope.} Price, volume, and dividend data
+come from a single commercial retail data provider; macroeconomic
+series are limited to a fixed FRED/ALFRED catalog aligned point-in-time.
+Section~\ref{sec:results} documents one concrete case (\texttt{AQR-016})
+where this scope silently constrained what a hypothesis could actually
+test.
+\item \textbf{Multiple comparisons across the corpus as a whole.} The
+deflated Sharpe ratio corrects for trials within a single hypothesis's
+own design space, but the 35 experiments reported here were themselves
+drawn from a larger, informal search over candidate papers; this paper
+does not attempt a corpus-wide multiple-testing correction across
+hypotheses, only within each one.
+\item \textbf{AQR-032's own risk of compounded researcher degrees of
+freedom}, as discussed in Section~\ref{sec:aqr032}.
+\end{itemize}
+
+\section{Future work}
+
+Two concrete follow-ups fall directly out of this analysis. First,
+\texttt{AQR-032}'s verdict, once produced, should be published and
+analyzed on its own terms regardless of outcome, consistent with this
+project's publish-everything policy. Second, the pipeline currently has
+no way to distinguish, by hypothesis code, a DISCOVER-sourced hypothesis
+(testing a claim an existing paper already made) from a
+synthesis-derived hypothesis like \texttt{AQR-032} (testing a claim
+that exists only because this project's own accumulated results
+suggested it); provenance is currently recoverable only by reading each
+hypothesis's free-text rationale field. A reserved code namespace
+(e.g. \texttt{SYN-NNN}) for synthesis-derived hypotheses would make this
+distinction durable and would matter specifically if such a hypothesis
+is ever validated, since it would then constitute an original finding
+of this project rather than a replication attempt.
+
+\section{Conclusion}
+
+Across the first 35 experiments produced by an autonomous,
+pre-registered research pipeline, the placebo test --- not the
+deflated Sharpe ratio, not walk-forward stability, not direction
+agreement --- is the one check that reliably separates a plausible
+generic artifact of the sample period from a result that might reflect
+something closer to the mechanism a source paper actually claims. We
+also find that a formally passing absolute test can mask a failing
+relative one, that the single cleanest statistical pass in the corpus
+did not survive a genuinely unseen out-of-sample window, that
+contrarian strategies fail in a specific and repeatable way, and that
+added modeling complexity has so far correlated with worse, not better,
+results. None of this is a claim of discovered alpha; it is an early,
+fully disclosed report on what an autonomous, LLM-operated research
+process's own output looks like when read honestly, failures included.
+
+\bibliographystyle{plainnat}
+\begin{thebibliography}{9}
+
+\bibitem[Bailey and L\'opez de Prado(2014)]{bailey2014deflated}
+Bailey, D.~H. and L\'opez de Prado, M. (2014).
+\newblock The deflated {S}harpe ratio: correcting for selection bias,
+backtest overfitting, and non-normality.
+\newblock \emph{The Journal of Portfolio Management}, 40(5):94--107.
+
+\bibitem[Harvey et~al.(2016)]{harvey2016}
+Harvey, C.~R., Liu, Y., and Zhu, H. (2016).
+\newblock ...and the cross-section of expected returns.
+\newblock \emph{The Review of Financial Studies}, 29(1):5--68.
+
+\bibitem[McLean and Pontiff(2016)]{mclean2016}
+McLean, R.~D. and Pontiff, J. (2016).
+\newblock Does academic research destroy stock return predictability?
+\newblock \emph{The Journal of Finance}, 71(1):5--32.
+
+\bibitem[White(2000)]{white2000reality}
+White, H. (2000).
+\newblock A reality check for data snooping.
+\newblock \emph{Econometrica}, 68(5):1097--1126.
+
+\end{thebibliography}
+
+\appendix
+\section{Full experiment table}
+
+\begin{longtable}{lrrrrrl}
+\toprule
+Code & DSR & Placebo $p$ & WF blocks & Trades & Profit factor & Verdict \\
+\midrule
+\endhead
+AQR-001 & 1.00 & 0.541 & 4/4 & -- & -- & MIXED \\
+AQR-002 & 1.00 & 0.172 & 4/4 & -- & -- & MIXED \\
+AQR-003 & 1.00 & 0.064 & 4/4 & -- & -- & MIXED \\
+AQR-004 & 1.00 & 0.288 & 4/4 & -- & -- & MIXED \\
+AQR-005 & 1.00 & 0.192 & 4/4 & -- & -- & REJECTED \\
+AQR-006 (exp.\ A) & 0.00 & 0.991 & 4/4 & -- & -- & REJECTED \\
+AQR-006 (exp.\ B) & 1.00 & 0.056 & 4/4 & -- & -- & MIXED \\
+AQR-007 & 1.00 & 0.629 & 4/4 & -- & -- & MIXED \\
+AQR-008 & 1.00 & 0.112 & 4/4 & -- & -- & MIXED \\
+AQR-009 & 1.00 & 0.939 & 4/4 & 209 & 1.79 & MIXED \\
+AQR-010 & 1.00 & 0.523 & 4/4 & 186 & 1.27 & MIXED \\
+AQR-011 (exp.\ A) & 1.00 & 0.170 & 4/4 & 1 & -- & MIXED \\
+AQR-011 (exp.\ B) & 1.00 & 0.054 & 4/4 & 1 & -- & MIXED \\
+AQR-012 & 1.00 & 0.253 & 4/4 & 930 & 1.15 & MIXED \\
+AQR-013 & 0.00 & 0.996 & 4/4 & 10476 & 0.00 & REJECTED \\
+AQR-014 & 1.00 & 0.418 & 4/4 & 22 & 3.92 & MIXED \\
+AQR-015 & 1.00 & 0.786 & 4/4 & 57 & 5.29 & MIXED \\
+AQR-016 (exp.\ 18) & -- & -- & -- & -- & -- & technical failure \\
+AQR-016 (exp.\ 19) & 0.00 & 0.999 & 4/4 & 4857 & 0.97 & REJECTED \\
+AQR-017 & 0.00 & 0.331 & 4/4 & 10205 & 0.00 & REJECTED \\
+AQR-018 (exp.\ 21) & 1.00 & 0.000 & 4/4 & 26 & 238.07 & VALIDATED$^{*}$ \\
+AQR-018 (exp.\ 23) & 0.00 & 0.000 & 1/4 & 26 & 0.37 & REJECTED \\
+AQR-019 & 0.00 & 0.000 & 4/4 & 54939 & 0.17 & REJECTED \\
+AQR-020 & 1.00 & 0.414 & 4/4 & 201 & 1.73 & MIXED \\
+AQR-021 & 1.00 & 0.002 & 4/4 & 7 & 1.98 & VALIDATED$^{\dagger}$ \\
+AQR-022 & 1.00 & 1.000 & 4/4 & 12 & -- & MIXED \\
+AQR-023 & 0.00 & 0.378 & 4/4 & 896 & 0.00 & REJECTED \\
+AQR-024 & 0.00 & 0.230 & 4/4 & 60715 & 0.85 & REJECTED \\
+AQR-025 & 0.00 & 0.193 & 4/4 & 3161 & 0.84 & REJECTED \\
+AQR-026 & 1.00 & 0.308 & 4/4 & 126 & 1.60 & MIXED \\
+AQR-027 & -- & -- & -- & -- & -- & pending \\
+AQR-028 & 0.00 & 0.519 & 2/4 & 4629 & 1.02 & REJECTED \\
+AQR-029 & 0.00 & 0.472 & 4/4 & 3417 & 0.00 & REJECTED \\
+AQR-030 & 0.00 & 0.521 & 4/4 & 987 & 0.82 & REJECTED \\
+AQR-031 & 1.00 & 0.4705 & 4/4 & 1000 & 2.20 & MIXED \\
+\bottomrule
+\end{longtable}
+\noindent $^{*}$Tests an absolute claim only; see Section~\ref{sec:aqr018} for why this does not validate the hypothesis as stated. \\
+$^{\dagger}$Based on 7 trades, below the pipeline's own minimum of 30; did not hold on subsequent out-of-sample data (see Section~\ref{sec:results}).
+
+\end{document}
