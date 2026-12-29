@@ -25,6 +25,16 @@ Only once a hypothesis has a real verdict from step 6 -- never from a technical 
 
 DISCOVER surfaces real papers, but HYPOTHESIZE sometimes can't turn one into a testable claim for AQR specifically -- almost always because the paper's edge depends on a type of data AQR doesn't have access to (company fundamentals, options/implied volatility, intraday order book, dividend-announcement dates ahead of time, etc.), never because the paper itself is unsound. That rejection reason, together with the paper's own title/URL/abstract, is documented under [`papers-reviewed/`](./papers-reviewed/) -- no backtest ever ran on these, so there is no verdict and no signal code, only the paper and why AQR specifically couldn't use it. If your project has the data AQR lacks, the idea may still be worth testing yourself.
 
+## Research notes -- a different kind of content, clearly marked
+
+[`research-notes/`](./research-notes/) holds something categorically
+different from everything above: periodic interpretive syntheses,
+written by the Claude Code session that operates AQR, reading across
+accumulated hypotheses and rejected papers for patterns a single
+automated cycle wouldn't surface on its own. **These are not backtests
+and have no verdict of their own** -- see that folder's own README for
+exactly what that means and why it's still published.
+
 ## What "the model" is, and isn't
 
 This repository does **not** contain a single unified "AQR model" that generates trading signals. Each file under [`strategies/`](./strategies/) is one independently tested hypothesis with its own signal code, its own metrics, and its own verdict. A separate, much smaller component (the Learning Engine, not published here yet) trains a classifier over the *aggregate* of these outcomes to predict which *kinds* of hypothesis configurations are worth researching further -- a meta-layer over the research process itself, not a trading signal generator. Nothing in this repository is a live trading system; it is a transparent research log.
@@ -33,6 +43,7 @@ This repository does **not** contain a single unified "AQR model" that generates
 
 - `strategies/<CODE>.md` -- one file per hypothesis, with: the source paper that originated it (title, URL, type, abstract -- when it came from a manually-seeded idea instead of DISCOVER, this section is simply absent), the hypothesis itself, its frozen configuration, full signal source code, real backtest metrics, Policy Engine classification(s), any out-of-sample confirmations, and a short synthesized finding.
 - `papers-reviewed/PAPER-<id>.md` -- one file per paper DISCOVER found that HYPOTHESIZE could not turn into a testable hypothesis for AQR, with: the paper's title/URL/type/abstract and the specific reason AQR couldn't use it. No backtest, no signal code -- these never ran.
+- `research-notes/YYYY-MM-DD.md` -- periodic interpretive synthesis across accumulated results, written by the operating Claude Code session, not by AQR's pipeline itself. No verdict of its own -- see [`research-notes/README.md`](./research-notes/README.md).
 - `LICENSE` -- CC BY-NC 4.0 (see below).
 
 ## License
